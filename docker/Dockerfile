@@ -87,6 +87,11 @@ COPY Gemfile Gemfile.lock ./
 RUN apk update && apk add --no-cache build-base musl ruby-full ruby-dev gcc make musl-dev openssl openssl-dev g++ linux-headers xz vips
 RUN bundle config set --local force_ruby_platform true
 
+# grpc compiles its C++ core with one make job per CPU, while bundler builds other gems
+# alongside it; on a builder with little memory that runs out (Docker Desktop on an 8 GB
+# VM, a small VPS). Set this build arg to cap grpc's make jobs. Unset, grpc's default holds.
+ARG GRPC_RUBY_BUILD_PROCS
+
 # Do not install development or test gems in production
 RUN if [ "$RAILS_ENV" = "production" ]; then \
   bundle config set without 'development test'; bundle install -j 4 -r 3; \

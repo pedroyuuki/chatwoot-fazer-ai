@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Starts the local dev stack on macOS: the Docker services it needs (Postgres, Redis,
+# Mailhog) and then Rails + Sidekiq + Vite through overmind, with the Ruby and Node
+# versions this repo pins (.ruby-version via rvm, Node 24 from Homebrew's node@24).
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+export PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/opt/libpq/bin:$PATH"
+# shellcheck disable=SC1091
+source "$HOME/.rvm/scripts/rvm"
+rvm use "$(cat .ruby-version)" > /dev/null
+
+docker start chatwoot-dev-pg chatwoot-dev-redis chatwoot-dev-mailhog > /dev/null
+until pg_isready -h localhost -p 5432 -q; do sleep 1; done
+
+bundle check > /dev/null || bundle install
+pnpm install --frozen-lockfile
+bundle exec rails db:chatwoot_prepare
+
+exec overmind start -f Procfile.dev "$@"
