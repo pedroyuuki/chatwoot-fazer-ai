@@ -1934,6 +1934,19 @@ describe Whatsapp::Providers::WhatsappBaileysService do
     end
 
     describe 'error handling wrapper' do
+      # A busy group chat says nothing about the connection: the roster sync is retried, and
+      # every other conversation of the inbox keeps working.
+      context 'when a group sync finds the chat lock busy' do
+        it 'leaves the connection open' do
+          whatsapp_channel.update!(provider_connection: { 'connection' => 'open' })
+          conversation = instance_double(Conversation, contact: instance_double(Contact), inbox: whatsapp_channel.inbox, contact_inbox: nil)
+          allow(Whatsapp::Groups::Admission).to receive(:filing_owner).and_raise(Whatsapp::Session::Inbound::Locks::Busy, 'busy')
+
+          expect { service.sync_group(conversation) }.to raise_error(Whatsapp::Session::Inbound::Locks::Busy)
+          expect(whatsapp_channel.reload.provider_connection['connection']).to eq('open')
+        end
+      end
+
       context 'when send_message fails' do
         it 'calls handle_channel_error and re-raises the error' do
           stub_request(:post, "#{whatsapp_channel.provider_config['provider_url']}/connections/#{whatsapp_channel.phone_number}/send-message")
@@ -1951,6 +1964,27 @@ describe Whatsapp::Providers::WhatsappBaileysService do
           expect(whatsapp_channel.reload.provider_connection['connection']).to eq('close')
 
           expect(WebMock).to have_requested(:post, "#{whatsapp_channel.provider_config['provider_url']}/connections/#{whatsapp_channel.phone_number}")
+        end
+      end
+
+      # The incident of 2026-12-03: the storage bucket refused reads, and every send with an
+      # attachment marked a healthy inbox 'close' before the provider was ever asked anything.
+      context 'when reading the attachment from storage fails' do
+        it 'leaves the connection open and re-raises the storage error' do
+          attachment_message = create(:message, inbox: whatsapp_channel.inbox, message_type: :outgoing, content: nil)
+          attachment_message.attachments.create!(account_id: attachment_message.account_id, file_type: :image,
+                                                 file: { io: StringIO.new('image'), filename: 'photo.jpg', content_type: 'image/jpeg' })
+          storage_error = Aws::S3::Errors::Forbidden.new(nil, 'Forbidden')
+          allow(attachment_message.attachments.first.file.blob).to receive(:open).and_raise(storage_error)
+          whatsapp_channel.update!(provider_connection: { 'connection' => 'open' })
+          send_url = "#{whatsapp_channel.provider_config['provider_url']}/connections/#{whatsapp_channel.phone_number}/send-message"
+
+          expect do
+            service.send_message(test_send_phone_number, attachment_message)
+          end.to raise_error(Aws::S3::Errors::Forbidden)
+
+          expect(whatsapp_channel.reload.provider_connection['connection']).to eq('open')
+          expect(a_request(:post, send_url)).not_to have_been_made
         end
       end
 
@@ -2281,6 +2315,8 @@ describe Whatsapp::Providers::WhatsappBaileysService do
     end
 
     before do
+      # The roster is applied only by the group's owner (Whatsapp::Groups::Admission).
+      conversation.contact_inbox.update!(group_role: :owner)
       stub_request(:get, "#{base_url}/group-invite-code")
         .with(headers: stub_headers(whatsapp_channel), query: { jid: group_contact.identifier })
         .to_return(status: 200, body: { code: 'ABC123' }.to_json)

@@ -75,10 +75,11 @@ class Contact < ApplicationRecord # rubocop:disable Metrics/ClassLength
   after_update_commit :forget_whatsapp_missing_answers, if: :saved_change_to_phone_number?
   after_destroy_commit :dispatch_destroy_event
   before_save :sync_contact_attributes
+  after_update :restart_group_filing, if: -> { group_type_group? && saved_change_to_blocked?(from: true, to: false) }
   include ContactCompanyAssociation
 
-  enum contact_type: { visitor: 0, lead: 1, customer: 2 }
-  enum group_type: { individual: 0, group: 1 }, _prefix: true
+  enum :contact_type, { visitor: 0, lead: 1, customer: 2 }
+  enum :group_type, { individual: 0, group: 1 }, prefix: true
 
   scope :order_on_last_activity_at, lambda { |direction|
     order(
@@ -181,6 +182,11 @@ class Contact < ApplicationRecord # rubocop:disable Metrics/ClassLength
     data
   end
 
+  # The widget learns which details the contact has, not their values
+  def widget_presence_data
+    { has_email: email.present?, has_name: name.present?, has_phone_number: phone_number.present? }
+  end
+
   def webhook_data
     {
       account: account.webhook_data,
@@ -215,6 +221,12 @@ class Contact < ApplicationRecord # rubocop:disable Metrics/ClassLength
   end
 
   private
+
+  # A blocked group files nothing, and what it sent meanwhile must not come back through a
+  # history import or a late delivery once it is unblocked: its owner files again from now.
+  def restart_group_filing
+    contact_inboxes.where(group_role: :owner).update_all(group_filed_since: Time.current) # rubocop:disable Rails/SkipsModelValidations
+  end
 
   def ip_lookup
     return unless account.feature_enabled?('ip_lookup')

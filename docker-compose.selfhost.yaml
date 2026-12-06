@@ -1,0 +1,102 @@
+# Self-hosted stack built from this checkout (Community edition).
+#
+# Secrets never live in this file nor in an .env next to it: SECRET_KEY_BASE,
+# POSTGRES_PASSWORD and REDIS_PASSWORD come from the environment of whoever runs
+# `docker compose`, e.g. through `secretd run ... -- docker compose ...`.
+#
+#   docker compose -f docker-compose.selfhost.yaml build
+#   docker compose -f docker-compose.selfhost.yaml up -d
+#
+# CHATWOOT_PORT (default 3100) is published on 127.0.0.1 only; put a reverse proxy
+# with TLS in front of it on a server and set FRONTEND_URL to the public URL.
+
+x-chatwoot-env: &chatwoot-env
+  NODE_ENV: production
+  RAILS_ENV: production
+  INSTALLATION_ENV: docker
+  DEFAULT_LOCALE: ${DEFAULT_LOCALE:-pt_BR}
+  FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3100}
+  INTERNAL_HOST_URL: http://rails:3000
+  SECRET_KEY_BASE: ${SECRET_KEY_BASE:?set SECRET_KEY_BASE}
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: '5432'
+  POSTGRES_USERNAME: chatwoot
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+  POSTGRES_DATABASE: chatwoot_production
+  REDIS_URL: redis://redis:6379
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+  ENABLE_ACCOUNT_SIGNUP: 'false'
+  RAILS_LOG_TO_STDOUT: 'true'
+  ACTIVE_STORAGE_SERVICE: local
+  MAILER_SENDER_EMAIL: ${MAILER_SENDER_EMAIL:-}
+  SMTP_ADDRESS: ${SMTP_ADDRESS:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+
+services:
+  rails:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        GRPC_RUBY_BUILD_PROCS: ${GRPC_RUBY_BUILD_PROCS:-2}
+    image: chatwoot-selfhost:${IMAGE_TAG:-local}
+    environment: *chatwoot-env
+    volumes:
+      - storage:/app/storage
+    depends_on:
+      - postgres
+      - redis
+    ports:
+      - '127.0.0.1:${CHATWOOT_PORT:-3100}:3000'
+    entrypoint: docker/entrypoints/rails.sh
+    command: ['bundle', 'exec', 'rails', 's', '-p', '3000', '-b', '0.0.0.0']
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- --header="Accept: text/html" http://127.0.0.1:3000/ > /dev/null']
+      interval: 30s
+      timeout: 20s
+      retries: 10
+      start_period: 120s
+
+  sidekiq:
+    image: chatwoot-selfhost:${IMAGE_TAG:-local}
+    environment:
+      <<: *chatwoot-env
+      SIDEKIQ_CONCURRENCY: ${SIDEKIQ_CONCURRENCY:-10}
+    volumes:
+      - storage:/app/storage
+    depends_on:
+      - rails
+    command: ['bundle', 'exec', 'sidekiq', '-C', 'config/sidekiq.yml']
+    restart: unless-stopped
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: chatwoot_production
+      POSTGRES_USER: chatwoot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U chatwoot -d chatwoot_production']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ['sh', '-c', 'redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"']
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    volumes:
+      - redis:/data
+    restart: unless-stopped
+
+volumes:
+  storage:
+  postgres:
+  redis:

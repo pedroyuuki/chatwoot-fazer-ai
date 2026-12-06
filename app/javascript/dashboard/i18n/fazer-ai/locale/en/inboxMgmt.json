@@ -10,6 +10,7 @@
           "ZAPI_DESC": "Connect via non-official API Z-API",
           "NATIVE": "WhatsApp (native)",
           "NATIVE_DESC": "Connect through an unofficial API, pairing as with WhatsApp Web, with no outside provider",
+          "NATIVE_CONNECTOR_NOT_RUNNING": "The WhatsApp connector is not running on this installation, so a native inbox cannot be created now. Whoever runs the server can see why on the Super Admin health page.",
           "UAZAPI": "Uazapi",
           "UAZAPI_DESC": "Connect through the unofficial Uazapi API, on your own instance"
         },
@@ -267,6 +268,40 @@
     "BUSINESS_HOURS": {
       "RESTRICT_ASSIGNMENT": "Only assign conversations during business hours",
       "RESTRICT_ASSIGNMENT_HELP": "Outside the hours above, agents cannot assign this inbox's conversations, to themselves or to anyone else, and automatic assignment does not hand them out. With assignment V2, what arrived while closed is handed out once the inbox opens. Administrators can still assign at any time."
+    },
+    "TABS": {
+      "WHATSAPP_GROUPS": "Groups"
+    },
+    "WHATSAPP_GROUPS": {
+      "TITLE": "WhatsApp groups",
+      "DESCRIPTION": "The groups this number is in. A group stays hidden until an inbox is made its owner: from then on its messages, from every number in the group, go to a single conversation in that inbox. Messages sent while a group is hidden are not kept. A number set to reply gets no conversation of its own, but agents can send in the group through it from the owner's conversation.",
+      "LOADING": "Loading groups…",
+      "EMPTY": "No group has had activity on this number yet.",
+      "LOAD_ERROR": "Could not load the groups of this inbox.",
+      "SAVE_ERROR": "Could not change this group.",
+      "MEMBERS": "{count} members",
+      "LAST_ACTIVITY": "active {time}",
+      "MAKE_OWNER": "Show in this inbox",
+      "HIDE": "Hide",
+      "OWNED": "The group's conversation now lives in this inbox.",
+      "HIDDEN": "The group is hidden.",
+      "STATUS": {
+        "OWNER": "shown in this inbox",
+        "OWNED_BY": "shown in {inboxName}",
+        "HIDDEN": "hidden",
+        "OWNED_ELSEWHERE": "shown in another inbox",
+        "LEFT": "this number left the group",
+        "REPLY": "replies in the group"
+      },
+      "LOAD_MORE": "Load more groups",
+      "ROLE_LABEL": "Role in {groupName}",
+      "ROLES": {
+        "HIDDEN": "Hidden",
+        "OWNER": "Owner",
+        "REPLY": "Reply"
+      },
+      "REPLY_SET": "This number can now send in the group from its conversation.",
+      "REPLY_REMOVED": "This number no longer sends in the group."
     }
   }
 }

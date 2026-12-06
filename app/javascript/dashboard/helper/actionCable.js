@@ -37,6 +37,11 @@ const ASSIGNMENT_SCOPED_PERMISSIONS = [
   CONVERSATION_UNASSIGNED_PERMISSIONS,
   CONVERSATION_PARTICIPATING_PERMISSIONS,
 ];
+// Every open dashboard receives the same `account.cache_invalidated` at the same moment, and
+// each one answers with requests to the web server. Spreading the answers over a few seconds
+// keeps a large team from arriving all at once, and events that land inside that window are
+// answered once, with the newest keys.
+const CACHE_INVALIDATION_MAX_DELAY_MS = 5000;
 const getFilteredUnreadCountsRefreshRetryDelay = () =>
   FILTERED_UNREAD_COUNTS_REFRESH_RETRY_MS +
   Math.random() * FILTERED_UNREAD_COUNTS_REFRESH_RETRY_JITTER_MS;
@@ -52,6 +57,8 @@ class ActionCableConnector extends BaseActionCableConnector {
     this.mentionUnreadCountsFetchTimer = null;
     this.mentionUnreadCountsRetryTimer = null;
     this.filteredUnreadCountsRetryTimer = null;
+    this.cacheInvalidationTimer = null;
+    this.pendingCacheKeys = null;
     this.events = {
       'monitor.updated': this.onMonitorUpdated,
       'message.created': this.onMessageCreated,
@@ -105,6 +112,8 @@ class ActionCableConnector extends BaseActionCableConnector {
       'internal_chat.reaction.created': this.onInternalChatReactionCreated,
       'internal_chat.reaction.deleted': this.onInternalChatReactionDeleted,
       'internal_chat.poll.voted': this.onInternalChatPollVoted,
+      // The store upserts by ID, so an updated approval card replaces the old one.
+      'copilot.message.updated': this.onCopilotMessageCreated,
       'captain.playground.response': this.onCaptainPlaygroundResponse,
       'voice_call.incoming': this.onVoiceCallIncoming,
       'voice_call.accepted': this.onVoiceCallAccepted,
@@ -142,6 +151,10 @@ class ActionCableConnector extends BaseActionCableConnector {
     this.app.$store.dispatch('contacts/updatePresence', data.contacts);
     this.app.$store.dispatch('agents/updatePresence', data.users);
     this.app.$store.dispatch('setCurrentUserAvailability', data.users);
+    this.app.$store.dispatch(
+      'setCurrentUserWorkPreferences',
+      data.work_preferences
+    );
   };
 
   onConversationContactChange = payload => {
@@ -202,6 +215,7 @@ class ActionCableConnector extends BaseActionCableConnector {
     this.app.$store.dispatch('addConversation', data);
     this.fetchConversationStats();
 
+    pendingGroupNavigation.remember(data.meta?.sender?.identifier, data.id);
     const pendingJid = pendingGroupNavigation.consume();
     if (pendingJid && data.meta?.sender?.identifier === pendingJid) {
       emitter.emit(BUS_EVENTS.NAVIGATE_TO_GROUP, { conversationId: data.id });
@@ -261,6 +275,8 @@ class ActionCableConnector extends BaseActionCableConnector {
   disconnect() {
     this.pendingHandoffAlerts.forEach(clearTimeout);
     this.pendingHandoffAlerts.clear();
+    clearTimeout(this.cacheInvalidationTimer);
+    this.cacheInvalidationTimer = null;
     super.disconnect();
   }
 
@@ -566,7 +582,17 @@ class ActionCableConnector extends BaseActionCableConnector {
   };
 
   onCacheInvalidate = data => {
-    const keys = data.cache_keys;
+    this.pendingCacheKeys = data.cache_keys;
+    if (this.cacheInvalidationTimer) return;
+
+    const delay = Math.random() * CACHE_INVALIDATION_MAX_DELAY_MS;
+    this.cacheInvalidationTimer = setTimeout(() => {
+      this.cacheInvalidationTimer = null;
+      this.revalidateAccountCaches(this.pendingCacheKeys);
+    }, delay);
+  };
+
+  revalidateAccountCaches = keys => {
     this.app.$store.dispatch('labels/revalidate', { newKey: keys.label });
     this.app.$store.dispatch('inboxes/revalidate', { newKey: keys.inbox });
     this.app.$store.dispatch('teams/revalidate', { newKey: keys.team });
@@ -699,11 +725,11 @@ class ActionCableConnector extends BaseActionCableConnector {
 
   onVoiceCallIncoming = data => {
     if (data?.provider !== VOICE_CALL_PROVIDERS.WHATSAPP) return;
-    // Defense in depth: the server already filters to online agent streams,
-    // but if anything ever broadcasts to a broader stream (e.g. account-wide),
-    // an agent who's set availability=offline/busy shouldn't ring.
-    const availability = this.app.$store.getters.getCurrentUserAvailability;
-    if (availability !== 'online') return;
+    // Defense in depth: the server already filters to online agent streams that
+    // take calls, but if anything ever broadcasts to a broader stream (e.g.
+    // account-wide), an agent who is not online or has turned calls off
+    // shouldn't ring.
+    if (!this.app.$store.getters.getCurrentUserReceivesCalls) return;
 
     useCallsStore().addCall({
       callSid: data.call_id,

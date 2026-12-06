@@ -221,6 +221,16 @@ const switchMode = mode => {
   groupFormRef.value?.resetForm();
 };
 
+const navigateToGroup = ({ conversationId }) => {
+  const url = frontendURL(
+    conversationUrl({
+      accountId: route.params.accountId,
+      id: conversationId,
+    })
+  );
+  router.push({ path: url });
+};
+
 const createGroup = async ({ inboxId, subject, participants }) => {
   try {
     const data = await store.dispatch('groupMembers/createGroup', {
@@ -228,7 +238,11 @@ const createGroup = async ({ inboxId, subject, participants }) => {
       subject,
       participants,
     });
-    pendingGroupNavigation.set(data.group_jid);
+    const existingId = pendingGroupNavigation.findOrWait(
+      data.group_jid,
+      store.getters.getAllConversations
+    );
+    if (existingId) navigateToGroup({ conversationId: existingId });
     groupFormRef.value?.resetForm();
     discardCompose();
     useAlert(t('GROUP.CREATE.SUCCESS_MESSAGE'));
@@ -293,6 +307,11 @@ const onPopoverShow = () => {
   // Cache-aware refetch, so newly synced WhatsApp templates show up here
   // even if the account-cache-invalidated websocket event was missed.
   store.dispatch('inboxes/get');
+  // A contact.updated websocket event replaces the contact in the store
+  // with a payload that has no contact_inboxes, so load them again here.
+  if (props.contactId) {
+    store.dispatch('contacts/fetchContactableInbox', props.contactId);
+  }
 };
 
 const onPopoverHide = () => {
@@ -331,16 +350,6 @@ watch(
   },
   { immediate: true, deep: true }
 );
-
-const navigateToGroup = ({ conversationId }) => {
-  const url = frontendURL(
-    conversationUrl({
-      accountId: route.params.accountId,
-      id: conversationId,
-    })
-  );
-  router.push({ path: url });
-};
 
 onMounted(() => {
   resetContacts();

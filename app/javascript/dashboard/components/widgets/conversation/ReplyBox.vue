@@ -11,6 +11,7 @@ import { useKeyboardEvents } from 'dashboard/composables/useKeyboardEvents';
 import ReplyToMessage from './ReplyToMessage.vue';
 import AttachmentPreview from 'dashboard/components/widgets/AttachmentsPreview.vue';
 import ReplyTopPanel from 'dashboard/components/widgets/WootWriter/ReplyTopPanel.vue';
+import GroupSendAsPicker from './GroupSendAsPicker.vue';
 import ReplyEmailHead from './ReplyEmailHead.vue';
 import ReplyBottomPanel from 'dashboard/components/widgets/WootWriter/ReplyBottomPanel.vue';
 import CopilotReplyBottomPanel from 'dashboard/components/widgets/WootWriter/CopilotReplyBottomPanel.vue';
@@ -56,13 +57,19 @@ import {
 import fileUploadMixin from 'dashboard/mixins/fileUploadMixin';
 import {
   appendSignature,
+  getEffectiveChannelType,
   getReplyVariables,
+  stripUnsupportedMarkdown,
 } from 'dashboard/helper/editorHelper';
 import { useCopilotReply } from 'dashboard/composables/useCopilotReply';
 import { useMacroExecution } from 'dashboard/composables/useMacroExecution';
 import ConversationResolveAttributesModal from 'dashboard/components-next/ConversationWorkflow/ConversationResolveAttributesModal.vue';
 import { useKbd } from 'dashboard/composables/utils/useKbd';
-import { isFileTypeAllowedForChannel } from 'shared/helpers/FileHelper';
+import {
+  isAudioAttachment,
+  isFileTypeAllowedForChannel,
+} from 'shared/helpers/FileHelper';
+import getUuid from 'widget/helpers/uuid';
 import { isInboxAdminInGroup } from 'dashboard/helper/phoneHelper';
 import { isAIAssigneeType } from 'dashboard/helper/agentHelper';
 import { getLastMessage } from 'dashboard/helper/conversationHelper';
@@ -89,6 +96,7 @@ export default {
     ReplyEmailHead,
     ReplyToMessage,
     ReplyTopPanel,
+    GroupSendAsPicker,
     ContentTemplates,
     WhatsappTemplates,
     WootMessageEditor,
@@ -132,8 +140,8 @@ export default {
       '$mod+KeyK': {
         action: e => {
           e.preventDefault();
-          const ninja = document.querySelector('ninja-keys');
-          ninja.open();
+          // ninja-keys skips its own hotkey inside the editor; the v2 bar binds its own.
+          document.querySelector('ninja-keys')?.open();
         },
         allowOnFocusedInput: true,
       },
@@ -192,6 +200,9 @@ export default {
     return {
       message: '',
       inReplyTo: {},
+      // The reply inbox a group reply goes out through, or null for the owner's own number.
+      // Picked per conversation: GroupSendAsPicker is keyed on it and resets on mount.
+      sendAsInboxId: null,
       isFocused: false,
       showEmojiPicker: false,
       attachedFiles: [],
@@ -715,6 +726,7 @@ export default {
   watch: {
     currentChat(conversation, oldConversation) {
       if (oldConversation && oldConversation.id !== conversation.id) {
+        this.sendAsInboxId = null;
         // Only update email fields when switching to a completely different conversation (by ID)
         // This prevents overwriting user input (e.g., CC/BCC fields) when performing actions
         // like self-assign or other updates that do not actually change the conversation context
@@ -855,6 +867,10 @@ export default {
       this.onNewConversationModalActive
     );
     emitter.on(CMD_AI_ASSIST, this.executeCopilotAction);
+    emitter.on(
+      BUS_EVENTS.INSERT_INTO_RICH_EDITOR,
+      this.onInsertWhileCopilotActive
+    );
   },
   unmounted() {
     document.removeEventListener('paste', this.onPaste);
@@ -864,6 +880,10 @@ export default {
       this.onNewConversationModalActive
     );
     emitter.off(CMD_AI_ASSIST, this.executeCopilotAction);
+    emitter.off(
+      BUS_EVENTS.INSERT_INTO_RICH_EDITOR,
+      this.onInsertWhileCopilotActive
+    );
   },
   methods: {
     openContactInfoTemplateModal() {
@@ -878,14 +898,18 @@ export default {
     },
     getCopilotAcceptedMessage(replyType = this.effectiveReplyMode) {
       const key = this.getDraftKey(this.conversationIdByRoute, replyType);
-      return this.copilotAcceptedMessages[key] || '';
+      return this.copilotAcceptedMessages[key] || null;
     },
-    setCopilotAcceptedMessage(message, replyType = this.effectiveReplyMode) {
+    setCopilotAcceptedMessage(
+      message,
+      action,
+      replyType = this.effectiveReplyMode
+    ) {
       const key = this.getDraftKey(this.conversationIdByRoute, replyType);
-      this.copilotAcceptedMessages[key] = trimContent(
-        message || '',
-        this.maxLength
-      );
+      this.copilotAcceptedMessages[key] = {
+        content: trimContent(message || '', this.maxLength),
+        action,
+      };
     },
     clearCopilotAcceptedMessage(replyType = this.effectiveReplyMode) {
       const key = this.getDraftKey(this.conversationIdByRoute, replyType);
@@ -1129,7 +1153,7 @@ export default {
         this.hideEmojiPicker();
       }
     },
-    sendMessageAsMultipleMessages(message, copilotAcceptedMessage = '') {
+    sendMessageAsMultipleMessages(message, copilotAcceptedMessage = null) {
       const messages = this.getMultipleMessagesPayload(message);
       messages.forEach(messagePayload => {
         this.sendMessage(
@@ -1141,12 +1165,12 @@ export default {
     },
     sendMessageAnalyticsData(
       isPrivate,
-      { editorMessage = '', copilotAcceptedMessage = '' } = {}
+      { editorMessage = '', copilotAcceptedMessage = null } = {}
     ) {
       const normalizeForComparison = message => trimContent(message || '');
 
       const normalizedAcceptedMessage = normalizeForComparison(
-        copilotAcceptedMessage
+        copilotAcceptedMessage?.content
       );
       const normalizedEditorMessage = normalizeForComparison(editorMessage);
 
@@ -1156,6 +1180,7 @@ export default {
           channelType: this.channelType,
           editedBeforeSend:
             normalizedAcceptedMessage !== normalizedEditorMessage,
+          aiAction: copilotAcceptedMessage.action,
           isPrivate,
         });
       }
@@ -1196,7 +1221,7 @@ export default {
     async sendMessage(
       messagePayload,
       editorMessage = '',
-      copilotAcceptedMessage = ''
+      copilotAcceptedMessage = null
     ) {
       try {
         await this.$store.dispatch(
@@ -1477,16 +1502,29 @@ export default {
 
       return payload;
     },
+    // The reply inbox picked in a group (GroupSendAsPicker) goes on every public part of the
+    // reply, split or not; the server checks it (Whatsapp::Groups::SendAs).
+    setSendAsInPayload(payload) {
+      if (!this.sendAsInboxId || !this.isGroupConversation || payload.private) {
+        return payload;
+      }
+      return { ...payload, sendAsInboxId: this.sendAsInboxId };
+    },
     getMultipleMessagesPayload(message) {
       const multipleMessagePayload = [];
 
       const messageWithSignature = this.applySignatureToMessage(message);
+      const textGoesApart = this.isAnInstagramChannel || this.isATiktokChannel;
+      // WhatsApp has no caption on audio, so text typed next to one (and the signature)
+      // goes as its own message after the attachments instead of riding on the audio.
+      // A WhatsApp limit, so only WhatsApp inboxes: Channel::Whatsapp on any provider and
+      // Twilio's WhatsApp, which goes through Meta's official API too.
+      const audioTakesNoCaption =
+        this.isAWhatsAppChannel && isAudioAttachment(this.attachedFiles?.[0]);
 
       if (this.attachedFiles?.length) {
         let caption =
-          this.isAnInstagramChannel || this.isATiktokChannel
-            ? ''
-            : messageWithSignature;
+          textGoesApart || audioTakesNoCaption ? '' : messageWithSignature;
         this.attachedFiles.forEach(attachment => {
           const attachedFile = this.globalConfig.directUploadsEnabled
             ? attachment.blobSignedId
@@ -1500,7 +1538,9 @@ export default {
             isVoiceMessage: attachment.isVoiceMessage || false,
           };
 
-          attachmentPayload = this.setReplyToInPayload(attachmentPayload);
+          attachmentPayload = this.setSendAsInPayload(
+            this.setReplyToInPayload(attachmentPayload)
+          );
           multipleMessagePayload.push(attachmentPayload);
           // For WhatsApp, only the first attachment gets a caption
           if (!this.isAnInstagramChannel) caption = '';
@@ -1509,12 +1549,13 @@ export default {
 
       const hasNoAttachments = !this.attachedFiles?.length;
       // For Instagram and TikTok, text must always be sent as a separate message (no captions on attachments).
-      // For WhatsApp, we only need a text message if there are no attachments.
+      // For WhatsApp, we only need a text message if there are no attachments, or when the
+      // text could not ride on the first one because it is an audio. Only typed text earns
+      // that message: a signature with nothing typed would arrive as a message of its own.
       if (
-        ((this.isAnInstagramChannel || this.isATiktokChannel) &&
-          this.message) ||
-        (!(this.isAnInstagramChannel || this.isATiktokChannel) &&
-          hasNoAttachments)
+        (textGoesApart && this.message) ||
+        (!textGoesApart && hasNoAttachments) ||
+        (audioTakesNoCaption && (message || '').trim())
       ) {
         let messagePayload = {
           conversationId: this.currentChat.id,
@@ -1523,18 +1564,38 @@ export default {
           sender: this.sender,
         };
 
-        messagePayload = this.setReplyToInPayload(messagePayload);
+        messagePayload = this.setSendAsInPayload(
+          this.setReplyToInPayload(messagePayload)
+        );
 
         multipleMessagePayload.push(messagePayload);
       }
 
+      // The parts are posted at once, and the server sends an attachment a little after
+      // text. Tagging the parts of the reply lets it hold the text until the audio before
+      // it went out (Whatsapp::SplitReplyOrder).
+      if (audioTakesNoCaption && multipleMessagePayload.length > 1) {
+        return this.tagSplitReply(multipleMessagePayload);
+      }
       return multipleMessagePayload;
     },
+    tagSplitReply(parts) {
+      const id = getUuid();
+      return parts.map((part, index) => ({
+        ...part,
+        contentAttributes: {
+          ...part.contentAttributes,
+          split_reply: { id, part: index, parts: parts.length },
+        },
+      }));
+    },
     getMessagePayload(message) {
-      let finalMessage = this.getMessageWithQuotedEmailText(message);
-      if (!this.isPrivate) {
-        finalMessage = this.applySignatureToMessage(finalMessage);
-      }
+      // The signature belongs to the reply, so it goes before the appended thread: after it, the
+      // thread no longer ends the message and transcripts cannot tell it apart from the reply.
+      const signedMessage = this.isPrivate
+        ? message
+        : this.applySignatureToMessage(message);
+      const finalMessage = this.getMessageWithQuotedEmailText(signedMessage);
 
       let messagePayload = {
         conversationId: this.currentChat.id,
@@ -1542,7 +1603,16 @@ export default {
         private: this.isPrivate,
         sender: this.sender,
       };
-      messagePayload = this.setReplyToInPayload(messagePayload);
+      // Tells the server whether the reply ends with the thread added here, so
+      // transcripts never strip a quote the agent wrote.
+      if (this.isAnEmailChannel && !this.isPrivate) {
+        messagePayload.contentAttributes = {
+          email_quote_appended: finalMessage !== signedMessage,
+        };
+      }
+      messagePayload = this.setSendAsInPayload(
+        this.setReplyToInPayload(messagePayload)
+      );
 
       if (this.attachedFiles?.length) {
         messagePayload.files = [];
@@ -1665,7 +1735,27 @@ export default {
     onSubmitCopilotReply() {
       const acceptedMessage = this.copilot.accept();
       this.message = acceptedMessage;
-      this.setCopilotAcceptedMessage(acceptedMessage);
+      this.setCopilotAcceptedMessage(
+        acceptedMessage,
+        this.copilot.acceptedAction.value
+      );
+    },
+    onInsertWhileCopilotActive(content) {
+      if (!this.copilot.isActive.value) return;
+      this.copilot.reset();
+      const channelType = getEffectiveChannelType(
+        this.channelType,
+        this.inbox?.medium || ''
+      );
+      const insert = stripUnsupportedMarkdown(
+        content,
+        this.isPrivate ? 'Context::PrivateNote' : channelType,
+        false
+      );
+      // The signature is added when the message is sent (getMessagePayload), so the draft
+      // carries none to keep after the inserted text.
+      const body = this.message;
+      this.message = body.trim() ? `${body.trimEnd()}\n${insert}` : insert;
     },
   },
 };
@@ -1691,6 +1781,13 @@ export default {
       @toggle-editor-size="toggleEditorSize"
       @toggle-copilot="copilot.toggleEditor"
       @execute-copilot-action="executeCopilotAction"
+    />
+    <GroupSendAsPicker
+      v-if="isGroupConversation && !isOnPrivateNote && groupContactId"
+      :key="currentChat.id"
+      v-model="sendAsInboxId"
+      :contact-id="groupContactId"
+      :owner-inbox-id="currentChat.inbox_id"
     />
     <ArticleSearchPopover
       v-if="showArticleSearchPopover && connectedPortalSlug"
@@ -1868,7 +1965,7 @@ export default {
         :message="message"
         :portal-slug="connectedPortalSlug"
         :new-conversation-modal-active="newConversationModalActive"
-        :show-schedule-options="!isPrivate"
+        :show-schedule-options="!isPrivate && !sendAsInboxId"
         @select-whatsapp-template="openWhatsappTemplateModal"
         @select-content-template="openContentTemplateModal"
         @toggle-insert-article="toggleInsertArticle"

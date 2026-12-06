@@ -3,6 +3,8 @@ require 'rails_helper'
 RSpec.describe Whatsapp::Session::Inbound::Handlers::MessageReceived do
   subject(:dispatch) { Whatsapp::Session::Inbound::Dispatcher.dispatch(channel, event) }
 
+  include_context 'with groups owned by the inbox that sees them first'
+
   let(:channel) { create(:channel_whatsapp, provider: 'native', validate_provider_config: false, sync_templates: false) }
   let(:inbox) { channel.inbox }
   let(:backend) { Whatsapp::Session::Backends::Fake.new(channel) }
@@ -109,6 +111,21 @@ RSpec.describe Whatsapp::Session::Inbound::Handlers::MessageReceived do
     expect(inbox.conversations.last.additional_attributes['referral']).to include('title' => 'Promo')
   end
 
+  # Off the frame the connector ships, so a key renamed on either side of the wire fails
+  # here instead of leaving every ad conversation with `{}`, which is what the native
+  # channel did until the connector started sending the ad.
+  it 'stores the Click-to-WhatsApp ad the connector sends as the conversation first touch' do
+    frame = Whatsapp::SessionContract.fixture('events', 'message_received_ctwa_referral')
+    sent = frame.dig('payload', 'message')
+
+    Whatsapp::Session::Inbound::Dispatcher.dispatch(channel, model::Event.from_frame(frame))
+
+    message = inbox.messages.find_by(source_id: sent['id'])
+    expect(message.conversation.additional_attributes).to eq('referral' => sent['referral'], 'entry_point' => sent['entry_point'])
+    expect(message.content_attributes['referral']).to eq(sent['referral'])
+    expect(sent['referral']).to include('ctwa_clid', 'source_id', 'title')
+  end
+
   context 'when the message came from the connected phone' do
     let(:inbound) do
       model::InboundMessage.new(
@@ -158,7 +175,7 @@ RSpec.describe Whatsapp::Session::Inbound::Handlers::MessageReceived do
       expect(message.content).to eq('olha isso')
       expect(message.content_attributes).not_to have_key('pending_media')
       expect(Whatsapp::Session::MediaFetchJob).to have_been_enqueued
-        .with(message, hash_including('kind' => 'image'), hash_including('kind' => 'phone'))
+        .with(message, hash_including('kind' => 'image'), hash_including('kind' => 'phone'), inbox.id)
     end
 
     # The row is committed before the job is queued, so an attempt that failed in
@@ -173,7 +190,7 @@ RSpec.describe Whatsapp::Session::Inbound::Handlers::MessageReceived do
       expect(Whatsapp::Session::Inbound::Dispatcher.dispatch(channel, event)).to eq(:duplicate)
 
       expect(Whatsapp::Session::MediaFetchJob).to have_been_enqueued
-        .with(message, hash_including('kind' => 'image'), hash_including('kind' => 'phone'))
+        .with(message, hash_including('kind' => 'image'), hash_including('kind' => 'phone'), inbox.id)
     end
 
     it 'leaves the download alone once the bytes are attached' do
@@ -207,7 +224,24 @@ RSpec.describe Whatsapp::Session::Inbound::Handlers::MessageReceived do
       expect(message.content_attributes['pending_media']).to eq(
         'type' => 'media', 'kind' => 'audio', 'mime' => 'audio/ogg', 'voice_note' => true
       )
+      # The session that saw the file is the one whose later reference fetches it.
+      expect(message.content_attributes['pending_media_inbox']).to eq(inbox.id)
       expect(Whatsapp::Session::MediaFetchJob).not_to have_been_enqueued
+    end
+  end
+
+  # The descriptor is all a later fetch has to rebuild the file from, so a video note
+  # recovered from it would otherwise come back as an ordinary video.
+  context 'with a video note whose bytes did not come with it' do
+    let(:content) { model::Content::Media.new(kind: 'video', mime: 'video/mp4', video_note: true) }
+
+    it 'keeps that it was a video note' do
+      expect(dispatch).to eq(:handled)
+
+      message = inbox.messages.find_by(source_id: '3EB0AAAA0001')
+      expect(message.content_attributes['pending_media']).to eq(
+        'type' => 'media', 'kind' => 'video', 'mime' => 'video/mp4', 'voice_note' => false, 'video_note' => true
+      )
     end
   end
 
@@ -230,7 +264,7 @@ RSpec.describe Whatsapp::Session::Inbound::Handlers::MessageReceived do
       message = inbox.messages.find_by(source_id: '3EB0AAAA0001')
       expect(message.content_attributes['rich']).to include('title' => 'Pedido #4312')
       expect(Whatsapp::Session::MediaFetchJob).to have_been_enqueued
-        .with(message, hash_including('kind' => 'image'), hash_including('kind' => 'phone'))
+        .with(message, hash_including('kind' => 'image'), hash_including('kind' => 'phone'), inbox.id)
     end
   end
 
@@ -574,7 +608,7 @@ RSpec.describe Whatsapp::Session::Inbound::Handlers::MessageReceived do
 
         expect(placeholder.content).to eq('olha isso')
         expect(Whatsapp::Session::MediaFetchJob).to have_been_enqueued
-          .with(placeholder, hash_including('kind' => 'image'), hash_including('kind' => 'phone'))
+          .with(placeholder, hash_including('kind' => 'image'), hash_including('kind' => 'phone'), inbox.id)
       end
 
       # The job takes the row by reference, so a save that raised would have it fetch

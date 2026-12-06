@@ -28,6 +28,11 @@ import {
   handleVoiceCallUpdated,
   syncConversationCallVisibility,
 } from 'dashboard/helper/voice';
+import { applyRoleFilter } from './helpers';
+import {
+  getUserPermissions,
+  getUserRole,
+} from 'dashboard/helper/permissionsHelper';
 
 // Page size MessageFinder uses when walking backwards through a conversation.
 const MESSAGES_PER_PAGE = 20;
@@ -573,7 +578,9 @@ const actions = {
         status: MESSAGE_STATUS.PROGRESS,
       });
       const response = hasMessageFailedWithExternalError(pendingMessage)
-        ? await MessageApi.retry(conversationId, id)
+        ? await MessageApi.retry(conversationId, id, {
+            sentViaInboxId: pendingMessage.sent_via_inbox_id,
+          })
         : await MessageApi.create(pendingMessage);
       commit(types.ADD_MESSAGE, {
         ...response.data,
@@ -627,7 +634,7 @@ const actions = {
     handleVoiceCallCreated(
       message,
       rootGetters?.getCurrentUserID,
-      rootGetters?.getCurrentUserAvailability
+      rootGetters?.getCurrentUserReceivesCalls
     );
   },
 
@@ -654,16 +661,18 @@ const actions = {
       commit,
       message,
       rootGetters?.getCurrentUserID,
-      rootGetters?.getCurrentUserAvailability
+      rootGetters?.getCurrentUserReceivesCalls
     );
   },
 
   deleteMessage: async function deleteLabels(
     { commit },
-    { conversationId, messageId }
+    { conversationId, messageId, sentViaInboxId }
   ) {
     try {
-      const { data } = await MessageApi.delete(conversationId, messageId);
+      const { data } = await MessageApi.delete(conversationId, messageId, {
+        sentViaInboxId,
+      });
       commit(types.ADD_MESSAGE, data);
       commit(types.DELETE_CONVERSATION_ATTACHMENTS, data);
     } catch (error) {
@@ -748,7 +757,26 @@ const actions = {
     const sender = conversation.meta?.sender;
 
     commit(types.UPDATE_CONVERSATION, conversation);
-    syncConversationCallVisibility(conversation, rootGetters?.getCurrentUserID);
+    syncConversationCallVisibility(
+      conversation,
+      rootGetters?.getCurrentUserID,
+      () => {
+        const currentUser = rootGetters.getCurrentUser;
+        const accountId = rootGetters.getCurrentAccountId;
+        const permissions = getUserPermissions(currentUser, accountId);
+        // Participants keep access once assigned away, and the client does not know who they
+        // are, so the card stays; joining or dismissing it drops it if the server refuses
+        return (
+          permissions.includes('conversation_participating_manage') ||
+          applyRoleFilter(
+            conversation,
+            getUserRole(currentUser, accountId),
+            permissions,
+            rootGetters.getCurrentUserID
+          )
+        );
+      }
+    );
     // The contact language can change after a message arrived; the action skips anything already handled.
     dispatch('autoTranslateMessages', conversation.id);
 

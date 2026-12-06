@@ -55,6 +55,12 @@ class AutomationRules::ActionService < ActionService
     Messages::MessageBuilder.new(nil, @conversation, params).perform
   end
 
+  def send_interactive_list(params)
+    return if conversation_a_tweet?
+
+    AutomationRules::InteractiveListService.new(rule: @rule, conversation: @conversation, params: params[0]).perform
+  end
+
   def add_private_note(message)
     return if conversation_a_tweet?
 
@@ -63,7 +69,7 @@ class AutomationRules::ActionService < ActionService
   end
 
   def send_email_to_team(params)
-    teams = Team.where(id: params[0][:team_ids])
+    teams = @account.teams.where(id: params[0][:team_ids])
 
     teams.each do |team|
       break unless @account.within_email_rate_limit?

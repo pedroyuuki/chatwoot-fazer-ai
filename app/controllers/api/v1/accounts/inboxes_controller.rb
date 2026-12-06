@@ -12,9 +12,11 @@ class Api::V1::Accounts::InboxesController < Api::V1::Accounts::BaseController #
 
   include Api::V1::Accounts::Concerns::InboxHealthManagement
   include Api::V1::Accounts::Concerns::InboxSecretManagement
+  include Api::V1::Accounts::Concerns::BandwidthConfiguration
+  before_action :prepare_bandwidth_configuration, only: [:create, :update]
 
   def index
-    @inboxes = policy_scope(Current.account.inboxes)
+    @inboxes = inbox_scope
                .includes(:channel, :portal, :working_hours, { avatar_attachment: :blob })
                .order_by_name
   end
@@ -60,8 +62,8 @@ class Api::V1::Accounts::InboxesController < Api::V1::Accounts::BaseController #
       inbox_params = permitted_params.except(:channel, :csat_config)
       inbox_params[:csat_config] = format_csat_config(permitted_params[:csat_config]) if permitted_params[:csat_config].present?
       @inbox.update!(inbox_params)
-      update_inbox_working_hours
       update_channel if channel_update_required?
+      update_inbox_working_hours
     end
 
     return unless continue_update
@@ -245,6 +247,8 @@ class Api::V1::Accounts::InboxesController < Api::V1::Accounts::BaseController #
     render_could_not_create_error('reopen_owner_window_hours must be an integer or null')
   end
 
+  def inbox_scope = policy_scope(Current.account.inboxes)
+
   def fetch_inbox
     @inbox = Current.account.inboxes.find(params[:id])
     authorize @inbox, :show?
@@ -327,14 +331,10 @@ class Api::V1::Accounts::InboxesController < Api::V1::Accounts::BaseController #
         'values' => config.dig('survey_rules', 'values') || []
       },
       'button_text' => config['button_text'] || 'Please rate us',
-      'language' => config['language'] || 'en'
+      'language' => config['language'] || 'en',
+      'response_window_days' => config.fetch('response_window_days', @inbox.csat_response_window_days)
     }
-    format_template_config(config, formatted)
-    formatted
-  end
-
-  def format_template_config(config, formatted)
-    formatted['template'] = config['template'] if config['template'].present?
+    formatted.merge({ 'template' => config['template'].presence }.compact)
   end
 
   def update_branded_email_layout
@@ -371,7 +371,7 @@ class Api::V1::Accounts::InboxesController < Api::V1::Accounts::BaseController #
      :lock_to_single_conversation, :prevent_assignment_takeover, :restrict_assignment_to_working_hours, :drop_assignee_outside_team_on_reopen,
      :portal_id, :sender_name_type, :business_name,
      :reopen_owner, :reopen_owner_window_hours,
-     { csat_config: [:display_type, :message, :button_text, :language,
+     { csat_config: [:display_type, :message, :button_text, :language, :response_window_days,
                      { survey_rules: [:operator, { values: [] }],
                        template: [:name, :template_id, :friendly_name, :content_sid, :approval_sid,
                                   :created_at, :linked_at, :language, :source, :status, { body_variables: {} }] }] }]

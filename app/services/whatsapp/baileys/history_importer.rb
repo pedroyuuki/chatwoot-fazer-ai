@@ -33,6 +33,8 @@
 class Whatsapp::Baileys::HistoryImporter < Whatsapp::IncomingMessageBaileysService
   include Import::HistorySettlement
 
+  HD_COPY_ID = :hd_copy_id
+
   # All Inbound::Coverage asks of a message is when it was sent. The raw Baileys hash is
   # not a model and never will be, so it is asked through this rather than by teaching
   # Coverage a second shape.
@@ -95,7 +97,7 @@ class Whatsapp::Baileys::HistoryImporter < Whatsapp::IncomingMessageBaileysServi
   end
 
   def messages = @messages ||= Array(processed_params[:messages])
-  def batch = @batch ||= messages.select { |raw| writable?(raw) }
+  def batch = @batch ||= under_standard_ids(messages.select { |raw| writable?(raw) })
   def requested = processed_params[:requested]
   def announce = processed_params[:announce]
   def maybe_announcing(&) = announce ? announcing(&) : yield
@@ -166,6 +168,21 @@ class Whatsapp::Baileys::HistoryImporter < Whatsapp::IncomingMessageBaileysServi
     !(protocol_revoke? || ignore_message? || reaction_removal?)
   end
 
+  # The HD copy of a photo or video (HdCopyHandler) is the same message the phone shows once,
+  # and history carries no file for either copy, so it takes the standard copy's id. Beside
+  # its standard copy it is then a repeat, which `unstored` drops (the standard one is sent
+  # first and sorts first). Without one, because the standard entry is a marker or sits in
+  # another frame, the message is kept, and a standard copy imported later is recognized as
+  # already stored. The copy's own id rides along (HD_COPY_ID) because the live path files a
+  # lone HD copy under it, and that row is the same message too.
+  def under_standard_ids(rows)
+    rows.map do |raw|
+      @raw_message = raw
+      standard_id = dual_upload_parent_id
+      standard_id.blank? ? raw : raw.merge(key: raw[:key].merge(id: standard_id)).merge(HD_COPY_ID => raw.dig(:key, :id))
+    end
+  end
+
   # Every id this chat can be addressed by, because WhatsApp names the same peer by phone
   # in one message and by LID in the next, and the live path locks by whichever one its
   # message happened to carry.
@@ -185,11 +202,13 @@ class Whatsapp::Baileys::HistoryImporter < Whatsapp::IncomingMessageBaileysServi
   # One query for the chat rather than one per message, and inside the lock, so a
   # redelivery cannot pass this check alongside the run writing the rows it checks for.
   # `uniq` first because the phone repeats itself within a single dump.
+  #
+  # An HD copy's own id counts for its whole pair: the live path files a lone HD copy under it.
   def unstored(ordered)
-    ordered = ordered.uniq { |raw| raw.dig(:key, :id) }
-    ids = ordered.filter_map { |raw| raw.dig(:key, :id) }
+    ids = ordered.flat_map { |raw| [raw.dig(:key, :id), raw[HD_COPY_ID]] }.compact
     stored = inbox.messages.where(source_id: ids).pluck(:source_id).to_set
-    ordered.reject { |raw| stored.include?(raw.dig(:key, :id)) }
+    stored += ordered.filter_map { |raw| raw.dig(:key, :id) if stored.include?(raw[HD_COPY_ID]) }
+    ordered.uniq { |raw| raw.dig(:key, :id) }.reject { |raw| stored.include?(raw.dig(:key, :id)) }
   end
 
   def gap?(raw)
@@ -238,14 +257,35 @@ class Whatsapp::Baileys::HistoryImporter < Whatsapp::IncomingMessageBaileysServi
 
   # A group is the one chat whose author changes from message to message, so its sender is
   # resolved per message while the group contact and its threads are resolved once.
+  #
+  # Only for a group this inbox owns (Whatsapp::Groups::Admission). A hidden group's history
+  # is not filed anywhere, and another member's history of a group someone else owns is the
+  # owner's to import: merging two phones' archives of the same thread would interleave two
+  # partial copies of it.
   def import_group_run(run, archived)
     @group_contact_inbox, @group_contact = find_or_create_group_contact
+    admission = Whatsapp::Groups::Admission.new(inbox: inbox, group_contact_inbox: @group_contact_inbox)
+    admission.record_activity!(at: sent_at_of(run.last) || Time.current)
+    return [] unless admission.filed?
+    return [] if admission.relayed?
+
+    run = admitted(admission, run)
+    return [] if run.empty?
+
     file_slices(@group_contact_inbox, run, archived) do |conversation, raw|
       @raw_message = raw
       resolve_group_sender_contact
       add_group_member(@group_contact, @sender_contact) if @sender_contact
       write(conversation, @sender_contact, raw)
     end
+  end
+
+  # What the group sent while it was hidden is not kept, whenever an import brings it, and
+  # neither is what a previous owner already filed in the thread a change of owner closed.
+  def admitted(admission, run)
+    run = run.select { |raw| admission.admits_history_at?(sent_at_of(raw)) }
+    retired = admission.retired_source_ids(run.filter_map { |raw| raw.dig(:key, :id) }).to_set
+    run.reject { |raw| retired.include?(raw.dig(:key, :id)) }
   end
 
   # Hands each message of the run to the block with the thread it is filed in. A gap is

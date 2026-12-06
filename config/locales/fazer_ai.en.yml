@@ -6,12 +6,26 @@
 #
 # Adding a language means adding fazer_ai.<locale>.yml. Nothing else changes.
 en:
+  whatsapp_catalog:
+    price: '%{unit}%{number}'
+    separator: '.'
+    delimiter: ','
+    product_unreadable: Message with a catalog product. See it on WhatsApp.
+    order_title: Order %{id}
+    item_count:
+      one: 1 item
+      other: '%{count} items'
+    estimated_total: '%{total} (estimated total)'
   internal_chat:
     default_category_name: Channels
     default_channel_name: General
     messages:
       deleted: This message was deleted
   errors:
+    attachments:
+      video_note:
+        with_text: A video note carries no text. Send the text as a message of its own.
+        not_alone: A video note goes alone. Send the other files in messages of their own.
     articles:
       invalid_sort: Unknown article order. Use updated_at, created_at, title or views, prefixed with - for descending.
     request:
@@ -28,6 +42,17 @@ en:
       scheduled_message:
         delay_out_of_range: Delay must be between 1 minute and 999 days
         content_attachment_or_template_required: Scheduled message must have content, attachment, or template
+      interactive_list:
+        body_required: The interactive list needs a message text
+        body_too_long: The interactive list message can have at most 1024 characters
+        button_text_required: The interactive list needs a button text
+        button_text_too_long: The interactive list button text can have at most 20 characters
+        items_count: The interactive list needs between 1 and 10 options
+        items_invalid: Each interactive list option needs a title
+        item_title_required: Each interactive list option needs a title
+        item_title_too_long: An interactive list option title can have at most 24 characters
+        item_description_too_long: An interactive list option description can have at most 72 characters
+        item_titles_not_unique: The interactive list option titles must be different from each other
     scheduled_messages:
       cannot_delete_processed: Cannot delete a scheduled message that has already been sent or failed
     conversations:
@@ -42,6 +67,11 @@ en:
       messaging_window_closed: Meta's reply window for this contact has closed. It reopens when the contact sends a new message.
       messaging_window_closed_for_automation: Meta only accepts automated replies within 24 hours of the contact's last message. Take over the conversation to reply as an agent.
     whatsapp:
+      group_not_shown_here: Not sent because this group is now answered in another inbox. Reply in the group's conversation there.
+      group_address_unknown: Not sent because this conversation does not record which WhatsApp group it belongs to.
+      group_provider_unsupported: Not sent because this inbox's WhatsApp connection does not send to groups.
+      send_as_not_allowed: This inbox can't send in this group. Pick an inbox set to reply in it that you have access to.
+      send_as_no_longer_allowed: Not sent because the inbox it was sent as can no longer reply in this group.
       group_announcement_only: Only administrators are allowed to send messages in this group
       group_description_cannot_be_removed: WhatsApp does not allow a group description to be removed once it is set. Replace the text instead.
     inboxes:
@@ -94,6 +124,9 @@ en:
       internal_chat_mention: You have been mentioned in %{name}
       internal_chat_new_message: New message from %{name}
   conversations:
+    groups:
+      moved_to_owner: "This group is now answered in the %{inbox_name} inbox, conversation #%{conversation_id}. This conversation was closed so the group has a single thread."
+      owner_changed: "This group is now answered in another inbox, where its next message opens a new conversation. This conversation was closed and keeps the history."
     activity:
       group_participants:
         add:
@@ -145,6 +178,7 @@ en:
       no_identifier: Contact does not have a group identifier
       no_supported_inbox: No inbox with group sync support found for this contact
       metadata_unavailable: Could not retrieve group metadata from the provider
+      not_shown_here: This group is not shown in this inbox, so it is not synced here.
   recurring_scheduled_messages:
     description:
       daily:
@@ -182,6 +216,14 @@ en:
       avg_customer_waiting_time: Avg customer waiting time
       resolution_count: Resolution Count
   super_admin:
+    instance_status:
+      whatsapp_connector:
+        label: 'WhatsApp (native) connector'
+        running: 'running'
+        not_running: 'not running'
+        unreachable: 'could not be read: %{error}'
+        instance: 'WhatsApp connector %{id}'
+        start_error: 'WhatsApp connector start error (%{instance})'
     accounts:
       agent_restrictions: 'Agent restrictions'
       agent_restrictions_hint: 'Saved with the form above.'
